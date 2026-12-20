@@ -35,6 +35,14 @@ function safeReturnTo(raw: FormDataEntryValue | null): string {
   return value.startsWith("/") && !value.startsWith("//") ? value : "/";
 }
 
+/** Adds `saved=<id>` to a same-site path so the list can scroll to the saved event. */
+function withSavedParam(path: string, id: string | undefined): string {
+  if (!id) return path;
+  const url = new URL(path, "http://localhost");
+  url.searchParams.set("saved", id);
+  return `${url.pathname}${url.search}`;
+}
+
 // ---- Automatic publishing ----
 
 /** True if any of the given events is currently published. */
@@ -109,18 +117,20 @@ export async function saveEvent(formData: FormData) {
   const wasPublished = id ? await anyPublished([id]) : false;
   const write = (values: Record<string, unknown>) =>
     id
-      ? db().from("world_events").update(values).eq("id", id)
-      : db().from("world_events").insert({ ...values, origin: "manual" });
-  let { error } = await write({ ...record, ...image });
+      ? db().from("world_events").update(values).eq("id", id).select("id")
+      : db().from("world_events").insert({ ...values, origin: "manual" }).select("id");
+  let { data: saved, error } = await write({ ...record, ...image });
   if (error?.message.includes("image_")) {
     // The image columns were added later (schema.sql); still save the rest.
-    ({ error } = await write(record));
+    ({ data: saved, error } = await write(record));
   }
   if (error) throw new Error(error.message);
   if (wasPublished || status === "published") await autoPublish();
 
   revalidatePath("/");
-  redirect(safeReturnTo(formData.get("returnTo")));
+  // The list scrolls to and highlights the saved event (`saved` parameter).
+  const savedId = id || (saved as { id: string }[] | null)?.[0]?.id;
+  redirect(withSavedParam(safeReturnTo(formData.get("returnTo")), savedId));
 }
 
 /** Looks up the image again from the event's source pages (edit page button). */

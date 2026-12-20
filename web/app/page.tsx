@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { bulkAction } from "./actions";
+import { ScrollToSaved } from "./ScrollToSaved";
 import { db, type WorldEventRow } from "@/lib/db";
 import { GENRES, genreName, isGenreKey, isScopeKey, isStatusKey, SCOPES, scopeName, STATUSES } from "@/lib/genres";
 
@@ -22,6 +23,8 @@ export default async function EventListPage({ searchParams }: { searchParams: Se
   const status = param(params, "status") || "draft";
   const q = param(params, "q").replace(/[,()%*\\]/g, " ").trim();
   const page = Math.max(1, Number(param(params, "page")) || 1);
+  /** Event just saved on the edit page: scrolled to and highlighted. */
+  const savedId = param(params, "saved");
 
   let query = db().from("world_events").select("*", { count: "exact" });
   if (/^\d{4}$/.test(year)) query = query.eq("year", Number(year));
@@ -106,6 +109,16 @@ export default async function EventListPage({ searchParams }: { searchParams: Se
 
       {error && <div className="notice error">{error.message}</div>}
 
+      {savedId &&
+        (events.some((e) => e.id === savedId) ? (
+          <ScrollToSaved id={savedId} />
+        ) : (
+          <div className="notice">
+            保存しました。この出来事は今の絞り込み条件（状態・年など）に当てはまらないため、この一覧には表示されていません。{" "}
+            <Link href={`/events/${savedId}?returnTo=${encodeURIComponent(returnTo)}`}>保存した出来事を開く</Link>
+          </div>
+        ))}
+
       <form action={bulkAction}>
         <input type="hidden" name="returnTo" value={returnTo} />
         <div className="sticky-actions">
@@ -129,7 +142,7 @@ export default async function EventListPage({ searchParams }: { searchParams: Se
           </thead>
           <tbody>
             {events.map((event) => (
-              <tr key={event.id}>
+              <tr key={event.id} id={`event-${event.id}`} className={event.id === savedId ? "saved-row" : undefined}>
                 <td>
                   <input type="checkbox" name="ids" value={event.id} aria-label={event.title} />
                 </td>
