@@ -26,6 +26,7 @@ GitHub Releases (タグ world-event-stock) / MyHistory-WorldEventStock.json
 | 大カテゴリー（複数可） | `genres`（キーは `lib/genres.ts`） |
 | 要約 | `summary` |
 | 情報のソース | `source_urls` |
+| 画像（URLのみ保持） | `image_url` / `image_source_url`（出典ページ）/ `image_checked_at`。収集時と毎日の `npm run fill-images` でソースのページから自動取得（Wikipedia の代表画像 → og:image の順。AI は使わない）。編集画面で直接入力・再取得も可 |
 | 自動タグ | `people`（人名）/ `regions`（地域）/ `countries`（国）/ `cities`（都市）/ `keywords` |
 | 状態 | `status`: `draft`（未確認）/ `published`（公開）/ `hidden`（非公開） |
 

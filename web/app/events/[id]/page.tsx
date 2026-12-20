@@ -9,17 +9,22 @@ export default async function EditEventPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ returnTo?: string }>;
+  searchParams: Promise<{ returnTo?: string; imageMessage?: string; imageError?: string }>;
 }) {
   const { id } = await params;
-  const { returnTo } = await searchParams;
+  const { returnTo, imageMessage, imageError } = await searchParams;
   const { data } = await db().from("world_events").select("*").eq("id", id).maybeSingle<WorldEventRow>();
   if (!data) notFound();
 
   return (
     <>
       <h1>出来事を確認・修正</h1>
-      <EventForm event={data} returnTo={returnTo?.startsWith("/") ? returnTo : "/"} />
+      <EventForm
+        event={data}
+        returnTo={returnTo?.startsWith("/") ? returnTo : "/"}
+        imageMessage={imageMessage}
+        imageError={imageError}
+      />
     </>
   );
 }

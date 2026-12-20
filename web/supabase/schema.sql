@@ -53,6 +53,13 @@ create table if not exists world_events (
   updated_at timestamptz not null default now()
 );
 
+-- Added later: representative image (URL only; the image is loaded by the app from there).
+-- image_source_url = page the image was taken from (for the credit link).
+-- image_checked_at = when the automatic lookup last ran (set even when nothing was found).
+alter table world_events add column if not exists image_url text;
+alter table world_events add column if not exists image_source_url text;
+alter table world_events add column if not exists image_checked_at timestamptz;
+
 create index if not exists world_events_year_idx on world_events (year);
 create index if not exists world_events_status_idx on world_events (status);
 create index if not exists world_events_genres_idx on world_events using gin (genres);

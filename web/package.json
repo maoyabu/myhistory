@@ -8,7 +8,8 @@
     "start": "next start -p 3005",
     "typecheck": "tsc --noEmit",
     "collect": "tsx --env-file-if-exists=.env.local scripts/collect.ts",
-    "publish-stock": "tsx --env-file-if-exists=.env.local scripts/publish.ts",
+    "fill-images": "tsx --env-file-if-exists=.env.local scripts/fill-images.ts",
+    "publish-stock":"tsx --env-file-if-exists=.env.local scripts/publish.ts",
     "import-legacy": "tsx --env-file-if-exists=.env.local scripts/import-legacy.ts"
   },
   "dependencies": {

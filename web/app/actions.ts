@@ -7,6 +7,7 @@ import { collectEvents, describeTarget, type CollectTarget } from "@/lib/collect
 import { db } from "@/lib/db";
 import { GENRE_KEYS, isGenreKey, isScopeKey, isStatusKey, SCOPES, type GenreKey, type ScopeKey } from "@/lib/genres";
 import { canDispatch, dispatchWorkflow } from "@/lib/github";
+import { findEventImage } from "@/lib/images";
 import { getJob, getJobProgress, jobTarget, parseJobInput, runningJobIds, updateJob } from "@/lib/jobs";
 import { getSettings, isModelKey, saveCreditBalance, saveSettings } from "@/lib/settings";
 
@@ -96,15 +97,65 @@ export async function saveEvent(formData: FormData) {
     reviewed_at: status === "draft" ? null : new Date().toISOString(),
   };
 
+  const imageUrl = String(formData.get("image_url") ?? "").trim();
+  const image = {
+    image_url: imageUrl || null,
+    image_source_url: imageUrl ? String(formData.get("image_source_url") ?? "").trim() || null : null,
+  };
+  if (image.image_url && !/^https:\/\//i.test(image.image_url)) {
+    throw new Error("画像URLは https:// で始まるURLを入力してください（アプリは http の画像を表示できません）。");
+  }
+
   const wasPublished = id ? await anyPublished([id]) : false;
-  const { error } = id
-    ? await db().from("world_events").update(record).eq("id", id)
-    : await db().from("world_events").insert({ ...record, origin: "manual" });
+  const write = (values: Record<string, unknown>) =>
+    id
+      ? db().from("world_events").update(values).eq("id", id)
+      : db().from("world_events").insert({ ...values, origin: "manual" });
+  let { error } = await write({ ...record, ...image });
+  if (error?.message.includes("image_")) {
+    // The image columns were added later (schema.sql); still save the rest.
+    ({ error } = await write(record));
+  }
   if (error) throw new Error(error.message);
   if (wasPublished || status === "published") await autoPublish();
 
   revalidatePath("/");
   redirect(safeReturnTo(formData.get("returnTo")));
+}
+
+/** Looks up the image again from the event's source pages (edit page button). */
+export async function refetchEventImage(formData: FormData) {
+  const id = String(formData.get("id") ?? "");
+  const returnTo = safeReturnTo(formData.get("returnTo"));
+  function back(kind: "imageMessage" | "imageError", text: string): never {
+    redirect(`/events/${id}?returnTo=${encodeURIComponent(returnTo)}&${kind}=${encodeURIComponent(text)}`);
+  }
+
+  const { data, error } = await db().from("world_events").select("source_urls").eq("id", id).maybeSingle<{ source_urls: string[] }>();
+  if (error || !data) back("imageError", error?.message ?? "出来事が見つかりません。");
+  const image = await findEventImage(data.source_urls);
+  if (!image) back("imageError", "ソースのページから画像が見つかりませんでした。画像URLを直接入力できます。");
+
+  const wasPublished = await anyPublished([id]);
+  const { error: updateError } = await db()
+    .from("world_events")
+    .update({
+      image_url: image.imageUrl,
+      image_source_url: image.sourcePageUrl,
+      image_checked_at: new Date().toISOString(),
+    })
+    .eq("id", id);
+  if (updateError) {
+    back(
+      "imageError",
+      updateError.message.includes("image_")
+        ? "画像の列がありません。SQL Editor で最新の supabase/schema.sql を実行してください。"
+        : updateError.message,
+    );
+  }
+  if (wasPublished) await autoPublish();
+  revalidatePath("/");
+  back("imageMessage", "ソースのページから画像を取得しました。");
 }
 
 export async function deleteEvent(formData: FormData) {

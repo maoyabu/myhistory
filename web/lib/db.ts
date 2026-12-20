@@ -16,6 +16,11 @@ export type WorldEventRow = {
   countries: string[];
   cities: string[];
   keywords: string[];
+  /** Representative image (https). Undefined until the image columns are added (schema.sql). */
+  image_url?: string | null;
+  /** Page the image was taken from (credit link). */
+  image_source_url?: string | null;
+  image_checked_at?: string | null;
   status: StatusKey;
   origin: "ai" | "manual" | "legacy";
   collection_run_id: string | null;

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { assertBudgetForRun } from "./budget";
 import { db, fetchAll, isSameTitle, type CollectionRunRow, type WorldEventInsert } from "./db";
 import { GENRES, GENRE_KEYS, genreName, scopeName, type GenreKey, type ScopeKey } from "./genres";
+import { attachImages } from "./images";
 import { completeJobIfDone } from "./jobs";
 import { getSettings, type CollectorSettings } from "./settings";
 
@@ -268,8 +269,13 @@ export async function collectEvents(
     }
 
     if (accepted.length > 0) {
-      const { error } = await supabase.from("world_events").insert(accepted);
+      const { data: inserted, error } = await supabase
+        .from("world_events")
+        .insert(accepted)
+        .select("id, source_urls");
       if (error) throw new Error(`world_events insert failed: ${error.message}`);
+      // Representative images from the source pages (plain HTTP, no API cost; never throws).
+      await attachImages((inserted ?? []) as { id: string; source_urls: string[] }[]);
     }
 
     const result = {

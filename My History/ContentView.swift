@@ -216,6 +216,13 @@ struct ContentView: View {
                 currentItem = .timeline
             }
             sidebarButton(
+                title: SidebarItem.worldEvents.title,
+                systemImage: SidebarItem.worldEvents.systemImage,
+                isSelected: currentItem == .worldEvents
+            ) {
+                currentItem = .worldEvents
+            }
+            sidebarButton(
                 title: SidebarItem.search.title,
                 systemImage: SidebarItem.search.systemImage,
                 isSelected: currentItem == .search
@@ -882,6 +889,7 @@ private enum SidebarItem: String, CaseIterable, Identifiable {
     case resume
     case workHistory
     case timeline
+    case worldEvents
     case search
     case settings
 
@@ -899,6 +907,8 @@ private enum SidebarItem: String, CaseIterable, Identifiable {
             return "職務履歴書"
         case .timeline:
             return "年表"
+        case .worldEvents:
+            return "世の中の出来事"
         case .search:
             return "検索"
         case .settings:
@@ -918,6 +928,8 @@ private enum SidebarItem: String, CaseIterable, Identifiable {
             return "doc.richtext"
         case .timeline:
             return "chart.xyaxis.line"
+        case .worldEvents:
+            return "globe.asia.australia"
         case .search:
             return "magnifyingglass"
         case .settings:
@@ -1035,6 +1047,22 @@ private struct SidebarMenuView: View {
             .buttonStyle(.plain)
 
             Button {
+                onSelect(.worldEvents)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: SidebarItem.worldEvents.systemImage)
+                        .frame(width: 18)
+                    Text(SidebarItem.worldEvents.title)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+            }
+            .buttonStyle(.plain)
+
+            Button {
                 onSelect(.search)
             } label: {
                 HStack(spacing: 10) {
@@ -1140,6 +1168,8 @@ private struct DetailRootView: View {
                     categories: categories,
                     birthDate: appMeta.first?.birthDate
                 )
+            case .worldEvents:
+                WorldEventsPageView(birthDate: appMeta.first?.birthDate)
             case .search:
                 SearchPageView()
             case .settings:
@@ -1839,7 +1869,12 @@ private struct TimelineView: View {
     var categories: [CategoryModel]
     var birthDate: Date?
 
-    @State private var selectedCategoryID: UUID? = nil
+    /// Categories switched off with the category tags. Empty = every category is shown.
+    @State private var hiddenCategoryIDs: Set<UUID> = []
+    @State private var hidesUncategorized = false
+    /// Year range filter (start year of entries / year of world events). `nil` = no limit.
+    @State private var filterFromYear: Int?
+    @State private var filterToYear: Int?
     @State private var monthScale: Double = 3
     private let monthScaleRange = 2.0...20.0
     private let monthScaleStep = 1.0
@@ -1865,7 +1900,8 @@ private struct TimelineView: View {
     @State private var timelineSearchText: String = ""
     @State private var appliedTimelineSearchText: String = ""
     @State private var expandedWorldEventID: String?
-    @State private var showingWorldEventFilter = false
+    @State private var isMyHistoryFilterExpanded = false
+    @State private var isWorldEventFilterExpanded = false
     @AppStorage(WorldEventFilterStorage.visibleKey) private var worldEventsVisible = true
     @AppStorage(WorldEventFilterStorage.scopesKey) private var worldEventScopesRaw = WorldEventFilterStorage.defaultScopes
     @AppStorage(WorldEventFilterStorage.genresKey) private var worldEventGenresRaw = WorldEventFilterStorage.defaultGenres
@@ -1886,17 +1922,23 @@ private struct TimelineView: View {
 
     /// Years for which world events are shown. Follows the loaded personal entries so that
     /// paging still works, and extends up to this year and back to the birth year.
-    private var worldEventYearRange: ClosedRange<Int> {
+    /// Half-open so it can be empty when the selected year range excludes everything.
+    private var worldEventYearRange: Range<Int> {
         let currentYear = entryYear(Date())
         let loadedYears = filteredEntries.map { entryYear($0.startDate) }
         let birthYear = birthDate.map { entryYear($0) }
-        let lower: Int
+        var lower: Int
         if canLoadMoreEntries, let minLoaded = loadedYears.min() {
             lower = minLoaded
+            if let filterFromYear { lower = max(lower, filterFromYear) }
+        } else if let filterFromYear {
+            lower = filterFromYear
         } else {
             lower = [birthYear, loadedYears.min()].compactMap { $0 }.min() ?? (currentYear - 30)
         }
-        return min(lower, currentYear)...currentYear
+        let upper = min(filterToYear ?? currentYear, currentYear)
+        lower = min(lower, upper + 1)
+        return lower..<(upper + 1)
     }
 
     private func worldEventsForYear(_ year: Int) -> [WorldEvent] {
@@ -1921,12 +1963,59 @@ private struct TimelineView: View {
 #endif
     }
 
-    private var categoryFilteredEntries: [HistoryEntryModel] {
-        let base = entries.filter { !$0.dateUnknown }
-        if let id = selectedCategoryID {
-            return base.filter { $0.category?.id == id }
+    /// Entries with a known date inside the selected year range (category tags not applied).
+    private var yearFilteredEntries: [HistoryEntryModel] {
+        let from = filterFromYear
+        let to = filterToYear
+        return entries.filter { entry in
+            guard !entry.dateUnknown else { return false }
+            let year = entryYear(entry.startDate)
+            if let from, year < from { return false }
+            if let to, year > to { return false }
+            return true
         }
-        return base
+    }
+
+    private func isCategoryVisible(_ entry: HistoryEntryModel) -> Bool {
+        guard let id = entry.category?.id else { return !hidesUncategorized }
+        return !hiddenCategoryIDs.contains(id)
+    }
+
+    private var categoryFilteredEntries: [HistoryEntryModel] {
+        yearFilteredEntries.filter { isCategoryVisible($0) }
+    }
+
+    /// Per-category counts for the tags, within the year range and applied keyword.
+    private var categoryTagCounts: (byID: [UUID: Int], uncategorized: Int, total: Int) {
+        let keyword = normalizedSearchTerm(appliedTimelineSearchText)
+        var byID: [UUID: Int] = [:]
+        var uncategorized = 0
+        var total = 0
+        for entry in yearFilteredEntries where keyword.isEmpty || matchesTimelineSearch(entry, keyword: keyword) {
+            total += 1
+            if let id = entry.category?.id {
+                byID[id, default: 0] += 1
+            } else {
+                uncategorized += 1
+            }
+        }
+        return (byID, uncategorized, total)
+    }
+
+    private var timelineSelectableYears: ClosedRange<Int> {
+        let currentYear = entryYear(Date())
+        let entryYears = entries.filter { !$0.dateUnknown }.map { entryYear($0.startDate) }
+        let lower = [
+            entryYears.min(),
+            birthDate.map { entryYear($0) },
+            worldEventStore.eventsByYear.keys.min()
+        ].compactMap { $0 }.min() ?? (currentYear - 50)
+        let upper = max(entryYears.max() ?? currentYear, currentYear)
+        return min(lower, upper)...upper
+    }
+
+    private var hasYearFilter: Bool {
+        filterFromYear != nil || filterToYear != nil
     }
 
     private var allFilteredEntries: [HistoryEntryModel] {
@@ -2084,7 +2173,16 @@ private struct TimelineView: View {
             guard newPhase == .active else { return }
             Task { await worldEventStore.refreshIfNeeded() }
         }
-        .onChange(of: selectedCategoryID) { _, _ in
+        .onChange(of: hiddenCategoryIDs) { _, _ in
+            resetVisibleEntryCount()
+        }
+        .onChange(of: hidesUncategorized) { _, _ in
+            resetVisibleEntryCount()
+        }
+        .onChange(of: filterFromYear) { _, _ in
+            resetVisibleEntryCount()
+        }
+        .onChange(of: filterToYear) { _, _ in
             resetVisibleEntryCount()
         }
         .onChange(of: appMeta.first(where: { $0.id == AppMeta.sharedID })?.initialEntryLimit ?? 20) { _, _ in
@@ -2143,14 +2241,279 @@ private struct TimelineView: View {
     }
 
     private var timelineControlBar: some View {
-        HStack(spacing: 12) {
-            Picker("カテゴリー", selection: $selectedCategoryID) {
-                Text("すべて").tag(UUID?.none)
+        VStack(alignment: .leading, spacing: 6) {
+            timelineSearchRow
+            if isCompactLayout {
+                // Narrow screens: the year range gets its own row.
+                timelineYearRangeControl
+            }
+            timelineCategoryTagBar
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, isCompactLayout ? 16 : 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.trailing, (!isCompactLayout && isPhotoPanelVisible) ? 324 : 0)
+    }
+
+    private func timelineYearPicker(_ title: String, selection: Binding<Int?>) -> some View {
+        Picker(title, selection: selection) {
+            Text(title == "開始年" ? "指定なし（最初）" : "指定なし（最新）").tag(Int?.none)
+            ForEach(Array(timelineSelectableYears.reversed()), id: \.self) { year in
+                Text(verbatim: "\(year)年").tag(Int?.some(year))
+            }
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .fixedSize()
+        .accessibilityLabel(title)
+    }
+
+    private var timelineYearRangeControl: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "calendar")
+                .foregroundStyle(.secondary)
+            timelineYearPicker("開始年", selection: Binding(
+                get: { filterFromYear },
+                set: { newValue in
+                    filterFromYear = newValue
+                    if let newValue, let to = filterToYear, newValue > to { filterToYear = newValue }
+                }
+            ))
+            Text("〜")
+                .foregroundStyle(.secondary)
+            timelineYearPicker("終了年", selection: Binding(
+                get: { filterToYear },
+                set: { newValue in
+                    filterToYear = newValue
+                    if let newValue, let from = filterFromYear, newValue < from { filterFromYear = newValue }
+                }
+            ))
+            if hasYearFilter {
+                Button {
+                    filterFromYear = nil
+                    filterToYear = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("期間の指定を解除")
+            }
+        }
+    }
+
+    /// Two collapsible filter groups: the user's own history and world events.
+    private var timelineCategoryTagBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            myHistoryFilterSection
+            worldEventFilterSection
+        }
+    }
+
+    // MARK: じぶん年表 filter
+
+    private var myHistoryFilterSummary: String {
+        let hiddenCount = timelineCategories.filter { hiddenCategoryIDs.contains($0.id) }.count
+            + (hidesUncategorized ? 1 : 0)
+        return hiddenCount == 0 ? "すべて表示" : "\(hiddenCount)カテゴリー非表示"
+    }
+
+    /// Category tags: tap to show / hide each category on the timeline. Counts reflect the
+    /// year range and the applied keyword.
+    private var myHistoryFilterSection: some View {
+        let counts = categoryTagCounts
+        let allVisible = hiddenCategoryIDs.isEmpty && !hidesUncategorized
+        return CollapsibleFilterSection(
+            title: "じぶん年表",
+            systemImage: "person.crop.circle",
+            summary: myHistoryFilterSummary,
+            count: categoryFilteredCount,
+            isExpanded: $isMyHistoryFilterExpanded
+        ) {
+            SearchTagFlowLayout(spacing: 6, lineSpacing: 6) {
+                FilterTagButton(
+                    title: "すべて",
+                    count: counts.total,
+                    color: .accentColor,
+                    isOn: allVisible,
+                    showsEye: true
+                ) {
+                    hiddenCategoryIDs = []
+                    hidesUncategorized = false
+                }
                 ForEach(timelineCategories) { category in
-                    Text(category.name).tag(UUID?.some(category.id))
+                    FilterTagButton(
+                        title: category.name,
+                        count: counts.byID[category.id] ?? 0,
+                        color: category.color,
+                        isOn: !hiddenCategoryIDs.contains(category.id),
+                        showsEye: true
+                    ) {
+                        if hiddenCategoryIDs.contains(category.id) {
+                            hiddenCategoryIDs.remove(category.id)
+                        } else {
+                            hiddenCategoryIDs.insert(category.id)
+                        }
+                    }
+                }
+                if counts.uncategorized > 0 {
+                    FilterTagButton(
+                        title: "未分類",
+                        count: counts.uncategorized,
+                        color: .gray,
+                        isOn: !hidesUncategorized,
+                        showsEye: true
+                    ) {
+                        hidesUncategorized.toggle()
+                    }
                 }
             }
-            .pickerStyle(.menu)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    // MARK: 世の中の出来事 filter
+
+    /// World events in the shown year range that match the keyword (genre / scope not applied).
+    private var worldEventsInTimelineRange: [WorldEvent] {
+        let keyword = normalizedSearchTerm(appliedTimelineSearchText)
+        return worldEventYearRange.flatMap { worldEventStore.eventsByYear[$0] ?? [] }
+            .filter { $0.matches(keyword: keyword) }
+    }
+
+    private var visibleWorldEventCount: Int {
+        let filter = worldEventFilter
+        guard filter.isVisible else { return 0 }
+        return worldEventsInTimelineRange.filter { filter.includes($0) }.count
+    }
+
+    private var worldEventFilterSummary: String {
+        let filter = worldEventFilter
+        guard filter.isVisible else { return "非表示" }
+        let names = worldEventStore.genres.filter { filter.genreKeys.contains($0.key) }.map(\.name)
+        var text: String
+        if names.isEmpty {
+            text = "カテゴリー未選択"
+        } else if names.count == worldEventStore.genres.count {
+            text = "すべて"
+        } else if names.count <= 2 {
+            text = names.joined(separator: "・")
+        } else {
+            text = "\(names.prefix(2).joined(separator: "・")) 他\(names.count - 2)"
+        }
+        if filter.scopes.count == 1, let scope = filter.scopes.first {
+            text += "（\(scope.displayName)）"
+        } else if filter.scopes.isEmpty {
+            text += "（地域未選択）"
+        }
+        return text
+    }
+
+    private func toggleWorldEventKey(_ key: String, in raw: inout String) {
+        var values = WorldEventFilterStorage.decode(raw)
+        if values.contains(key) {
+            values.remove(key)
+        } else {
+            values.insert(key)
+        }
+        raw = WorldEventFilterStorage.encode(values)
+    }
+
+    /// Genre / scope tags for the world events overlaid on the timeline (stored in
+    /// UserDefaults, as before). Counts reflect the year range and keyword.
+    private var worldEventFilterSection: some View {
+        let filter = worldEventFilter
+        let rangeEvents = worldEventsInTimelineRange
+        let scopeFiltered = rangeEvents.filter { filter.scopes.contains($0.scope) }
+        var genreCounts: [String: Int] = [:]
+        for event in scopeFiltered {
+            for key in Set(event.genres) {
+                genreCounts[key, default: 0] += 1
+            }
+        }
+        let genreMatched = rangeEvents.filter { event in
+            event.genres.contains(where: { filter.genreKeys.contains($0) })
+        }
+        let allGenreKeys = Set(worldEventStore.genres.map(\.key))
+
+        return CollapsibleFilterSection(
+            title: "世の中の出来事",
+            systemImage: "globe.asia.australia",
+            summary: worldEventFilterSummary,
+            count: visibleWorldEventCount,
+            tint: .purple,
+            isExpanded: $isWorldEventFilterExpanded
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    Toggle("年表に表示", isOn: $worldEventsVisible)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .fixedSize()
+                    ForEach(WorldEventScope.allCases) { scope in
+                        FilterTagButton(
+                            title: scope.displayName,
+                            count: genreMatched.filter { $0.scope == scope }.count,
+                            color: .purple,
+                            isOn: filter.scopes.contains(scope)
+                        ) {
+                            toggleWorldEventKey(scope.rawValue, in: &worldEventScopesRaw)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Button {
+                        Task { await worldEventStore.refresh() }
+                    } label: {
+                        if worldEventStore.isLoading {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(worldEventStore.isLoading)
+                    .help("最新の出来事を取得")
+                    .accessibilityLabel("最新の出来事を取得")
+                }
+
+                SearchTagFlowLayout(spacing: 6, lineSpacing: 6) {
+                    FilterTagButton(
+                        title: "すべて",
+                        count: scopeFiltered.count,
+                        color: .accentColor,
+                        isOn: !allGenreKeys.isEmpty && allGenreKeys.isSubset(of: filter.genreKeys)
+                    ) {
+                        // Select all; tapping again when everything is selected clears.
+                        if allGenreKeys.isSubset(of: filter.genreKeys) {
+                            worldEventGenresRaw = ""
+                        } else {
+                            worldEventGenresRaw = WorldEventFilterStorage.encode(allGenreKeys)
+                        }
+                    }
+                    ForEach(worldEventStore.genres) { genre in
+                        FilterTagButton(
+                            title: genre.name,
+                            count: genreCounts[genre.key] ?? 0,
+                            color: genre.color,
+                            isOn: filter.genreKeys.contains(genre.key)
+                        ) {
+                            toggleWorldEventKey(genre.key, in: &worldEventGenresRaw)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(worldEventsVisible ? 1 : 0.5)
+            }
+        }
+    }
+
+    private var timelineSearchRow: some View {
+        HStack(spacing: 12) {
+            if !isCompactLayout {
+                timelineYearRangeControl
+            }
 
             Text("\(categoryFilteredCount)件")
                 .font(.subheadline.weight(.semibold))
@@ -2174,23 +2537,6 @@ private struct TimelineView: View {
             .buttonStyle(.borderedProminent)
 
             Button {
-                showingWorldEventFilter = true
-            } label: {
-                Label("世の中の動き", systemImage: worldEventsVisible ? "globe.asia.australia.fill" : "globe.asia.australia")
-                    .labelStyle(.iconOnly)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(worldEventsVisible ? Color.purple : Color.secondary)
-                    .frame(width: 32, height: 32)
-            }
-            .buttonStyle(.plain)
-            .help("世の中の動きの表示ジャンル")
-            .accessibilityLabel("世の中の動きの表示設定")
-            .popover(isPresented: $showingWorldEventFilter) {
-                WorldEventFilterPanel()
-                    .frame(minWidth: 320, minHeight: 480)
-            }
-
-            Button {
                 addingEntry = true
             } label: {
                 Image(systemName: "plus")
@@ -2209,11 +2555,6 @@ private struct TimelineView: View {
                     .padding(.trailing, 12)
             }
         }
-        .padding(.leading, 16)
-        .padding(.trailing, isCompactLayout ? 16 : 12)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.trailing, (!isCompactLayout && isPhotoPanelVisible) ? 324 : 0)
     }
 
     private var photoPanelVisibilityButton: some View {
@@ -3060,6 +3401,12 @@ private struct TimelineView: View {
 
                 Spacer(minLength: 0)
 
+                if !isExpanded, let imageURL = event.imageURL {
+                    WorldEventImageView(url: imageURL)
+                        .frame(width: 72, height: 54)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         expandedWorldEventID = isExpanded ? nil : event.id
@@ -3079,6 +3426,7 @@ private struct TimelineView: View {
 
             if isExpanded {
                 VStack(alignment: .leading, spacing: 8) {
+                    WorldEventExpandedImage(event: event)
                     if !event.summary.isEmpty {
                         Text(event.summary)
                             .font(.subheadline)
@@ -3828,110 +4176,922 @@ private func entryYearGroups(_ entries: [HistoryEntryModel], enabled: Bool) -> [
 }
 
 /// Year separator shown above each year's entries.
-/// Lets the user pick which world events (世の中の動き) appear on the timeline.
-private struct WorldEventFilterPanel: View {
-    @Environment(\.dismiss) private var dismiss
-    @AppStorage(WorldEventFilterStorage.visibleKey) private var isVisible = true
-    @AppStorage(WorldEventFilterStorage.scopesKey) private var scopesRaw = WorldEventFilterStorage.defaultScopes
-    @AppStorage(WorldEventFilterStorage.genresKey) private var genresRaw = WorldEventFilterStorage.defaultGenres
+/// Image of a world event, loaded from the URL delivered with the stock.
+/// Thumbnails stay blank-free: a failed load shows a small placeholder.
+private struct WorldEventImageView: View {
+    var url: URL
+    var contentMode: ContentMode = .fill
+
+    var body: some View {
+        AsyncImage(url: url, transaction: Transaction(animation: .easeOut(duration: 0.2))) { phase in
+            switch phase {
+            case .success(let image):
+                image
+                    .resizable()
+                    .aspectRatio(contentMode: contentMode)
+            case .failure:
+                Image(systemName: "photo")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            default:
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(Color.primary.opacity(0.06))
+        .clipped()
+        .accessibilityHidden(true)
+    }
+}
+
+/// Large image with the credit (source page) shown when a world event is expanded.
+private struct WorldEventExpandedImage: View {
+    var event: WorldEvent
+
+    var body: some View {
+        if let url = event.imageURL {
+            VStack(alignment: .leading, spacing: 4) {
+                WorldEventImageView(url: url, contentMode: .fit)
+                    .frame(maxWidth: 480, maxHeight: 260)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                if let source = event.imageSourceURL {
+                    Link(destination: source) {
+                        Label("画像: \(source.host() ?? source.absoluteString)", systemImage: "photo")
+                            .font(.caption2)
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+/// A filter group that is collapsed by default: a header row (title, current selection
+/// summary, count) that opens to reveal the filter controls.
+private struct CollapsibleFilterSection<Content: View>: View {
+    var title: String
+    var systemImage: String
+    var summary: String
+    var count: Int?
+    var tint: Color = .accentColor
+    @Binding var isExpanded: Bool
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .frame(width: 12)
+                    Label(title, systemImage: systemImage)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(tint)
+                    Text(summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if let count {
+                        Text("\(count)件")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.04))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(title) \(summary)")
+            .accessibilityHint(isExpanded ? "タップで閉じる" : "タップで絞り込みを開く")
+
+            if isExpanded {
+                content()
+                    .padding(.leading, 4)
+                    .transition(.opacity)
+            }
+        }
+    }
+}
+
+/// Tag used in the category / genre filters. Shows the count of matching items.
+private struct FilterTagButton: View {
+    var title: String
+    var count: Int
+    var color: Color
+    var isOn: Bool
+    var showsEye = false
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if showsEye {
+                    Image(systemName: isOn ? "eye.fill" : "eye.slash")
+                        .font(.caption2)
+                } else if !isOn {
+                    Circle()
+                        .fill(color)
+                        .frame(width: 7, height: 7)
+                }
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                Text(verbatim: "\(count)")
+                    .font(.caption2.weight(.bold))
+                    .monospacedDigit()
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(
+                        Capsule().fill(isOn ? Color.white.opacity(0.25) : Color.primary.opacity(0.08))
+                    )
+            }
+            .foregroundStyle(isOn ? Color.white : (showsEye ? Color.secondary : Color.primary))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(isOn ? color : color.opacity(0.07)))
+            .overlay(Capsule().stroke(color.opacity(isOn ? 0 : 0.45), lineWidth: 1))
+            .opacity(count == 0 && !isOn ? 0.45 : 1)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title) \(count)件")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+// MARK: - 世の中の出来事 page
+
+/// Browses the published world events (世の中の出来事) as a list.
+///
+/// Unlike the timeline (cards on both sides of a vertical axis), events are grouped into
+/// compact year sections with sticky headers (year / 和暦 / age), and each year also shows
+/// the user's own history from that year, so "what was happening around me" reads at a glance.
+/// Filters: year range (from / to), genre, 国内/海外 and free word.
+private struct WorldEventsPageView: View {
+    @Environment(\.scenePhase) private var scenePhase
+#if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+#endif
+    @Query private var entries: [HistoryEntryModel]
+    var birthDate: Date?
+
+    /// `nil` means "use the default" (birth year / newest year).
+    @State private var fromYear: Int?
+    @State private var toYear: Int?
+    /// Empty means all genres.
+    @State private var selectedGenreKeys: Set<String> = []
+    @State private var scopeFilter: WorldEventScope?
+    @State private var searchText = ""
+    @State private var showsMyHistory = true
+    @State private var newestFirst = true
+    @State private var expandedEventIDs: Set<String> = []
+    @State private var previewEntry: HistoryEntryModel?
+    @State private var isGenreFilterExpanded = false
+
+    private struct YearGroup: Identifiable {
+        let year: Int
+        let events: [WorldEvent]
+        let myEntries: [HistoryEntryModel]
+        var id: Int { year }
+    }
 
     private var store: WorldEventStockStore { .shared }
 
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Toggle("世の中の動きを表示", isOn: $isVisible)
-                } footer: {
-                    Text(statusText)
-                }
-
-                Section("地域") {
-                    ForEach(WorldEventScope.allCases) { scope in
-                        Toggle(scope.displayName, isOn: binding(for: scope.rawValue, raw: $scopesRaw))
-                    }
-                }
-                .disabled(!isVisible)
-
-                Section {
-                    ForEach(store.genres) { genre in
-                        Toggle(isOn: binding(for: genre.key, raw: $genresRaw)) {
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(genre.color)
-                                    .frame(width: 10, height: 10)
-                                Text(genre.name)
-                                Spacer()
-                                Text("\(count(for: genre.key))件")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
-                        }
-                    }
-                } header: {
-                    HStack {
-                        Text("ジャンル")
-                        Spacer()
-                        Button("すべて選択") {
-                            genresRaw = WorldEventFilterStorage.encode(Set(store.genres.map(\.key)))
-                        }
-                        Button("すべて解除") {
-                            genresRaw = ""
-                        }
-                    }
-                    .font(.caption)
-                }
-                .disabled(!isVisible)
-
-                Section {
-                    Button {
-                        Task { await store.refresh() }
-                    } label: {
-                        HStack {
-                            Label("最新の出来事を取得", systemImage: "arrow.clockwise")
-                            if store.isLoading {
-                                Spacer()
-                                ProgressView()
-                            }
-                        }
-                    }
-                    .disabled(store.isLoading)
-                }
-            }
-            .formStyle(.grouped)
-            .navigationTitle("世の中の動き")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完了") { dismiss() }
-                }
-            }
-        }
+    private var isCompactLayout: Bool {
+#if os(iOS)
+        horizontalSizeClass == .compact
+#else
+        false
+#endif
     }
 
-    private var statusText: String {
-        if let message = store.lastErrorMessage, store.events.isEmpty {
-            return "取得に失敗しました: \(message)"
-        }
-        guard let generatedAt = store.generatedAt else {
-            return "出来事データはまだ取得されていません。"
-        }
-        return "\(store.events.count)件・\(generatedAt.formatted(date: .abbreviated, time: .shortened)) 更新"
+    // MARK: Year range
+
+    private func year(of date: Date) -> Int {
+        Calendar.current.component(.year, from: date)
     }
 
-    private func count(for genreKey: String) -> Int {
-        store.events.reduce(0) { $0 + ($1.genres.contains(genreKey) ? 1 : 0) }
+    private var currentYear: Int { year(of: Date()) }
+
+    private var birthYear: Int? { birthDate.map { year(of: $0) } }
+
+    /// Years selectable in the from / to pickers.
+    private var selectableYears: ClosedRange<Int> {
+        let eventYears = store.events.map(\.year)
+        let upper = max(eventYears.max() ?? currentYear, currentYear)
+        let lower = [eventYears.min(), birthYear].compactMap { $0 }.min() ?? (currentYear - 50)
+        return min(lower, upper)...upper
     }
 
-    private func binding(for key: String, raw: Binding<String>) -> Binding<Bool> {
+    private var effectiveFromYear: Int {
+        let bounds = selectableYears
+        let value = fromYear ?? birthYear ?? bounds.lowerBound
+        return min(max(value, bounds.lowerBound), bounds.upperBound)
+    }
+
+    private var effectiveToYear: Int {
+        let bounds = selectableYears
+        let value = toYear ?? bounds.upperBound
+        return min(max(value, bounds.lowerBound), bounds.upperBound)
+    }
+
+    private var yearRange: ClosedRange<Int> {
+        min(effectiveFromYear, effectiveToYear)...max(effectiveFromYear, effectiveToYear)
+    }
+
+    private var fromYearBinding: Binding<Int> {
         Binding(
-            get: { WorldEventFilterStorage.decode(raw.wrappedValue).contains(key) },
-            set: { isOn in
-                var values = WorldEventFilterStorage.decode(raw.wrappedValue)
-                if isOn { values.insert(key) } else { values.remove(key) }
-                raw.wrappedValue = WorldEventFilterStorage.encode(values)
+            get: { effectiveFromYear },
+            set: { newValue in
+                fromYear = newValue
+                if newValue > effectiveToYear { toYear = newValue }
             }
         )
+    }
+
+    private var toYearBinding: Binding<Int> {
+        Binding(
+            get: { effectiveToYear },
+            set: { newValue in
+                toYear = newValue
+                if newValue < effectiveFromYear { fromYear = newValue }
+            }
+        )
+    }
+
+    private var hasActiveFilters: Bool {
+        fromYear != nil || toYear != nil || !selectedGenreKeys.isEmpty || scopeFilter != nil
+            || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func resetFilters() {
+        fromYear = nil
+        toYear = nil
+        selectedGenreKeys = []
+        scopeFilter = nil
+        searchText = ""
+    }
+
+    // MARK: Filtering
+
+    /// Events matching every filter except the genre tags. Used for the per-tag counts.
+    private var eventsBeforeGenreFilter: [WorldEvent] {
+        let keyword = normalizedSearchTerm(searchText)
+        let range = yearRange
+        let scope = scopeFilter
+        return store.events.filter { event in
+            guard range.contains(event.year) else { return false }
+            if let scope, event.scope != scope { return false }
+            return event.matches(keyword: keyword)
+        }
+    }
+
+    private func applyGenreFilter(_ events: [WorldEvent]) -> [WorldEvent] {
+        let genres = selectedGenreKeys
+        guard !genres.isEmpty else { return events }
+        return events.filter { event in event.genres.contains(where: { genres.contains($0) }) }
+    }
+
+    /// Number of events per genre key within the current year / scope / keyword filter.
+    private func genreCounts(in events: [WorldEvent]) -> [String: Int] {
+        var counts: [String: Int] = [:]
+        for event in events {
+            for key in Set(event.genres) {
+                counts[key, default: 0] += 1
+            }
+        }
+        return counts
+    }
+
+    private func isLegacyWorldEventEntry(_ entry: HistoryEntryModel) -> Bool {
+        if let category = entry.category {
+            return category.defaultKey == SyncIntegrity.worldEventsKey
+        }
+        return entry.categoryDefaultKeySnapshot == SyncIntegrity.worldEventsKey
+    }
+
+    private func endYear(of entry: HistoryEntryModel) -> Int {
+        let start = year(of: entry.startDate)
+        if entry.isOngoing { return max(start, currentYear) }
+        return max(start, year(of: entry.endDate))
+    }
+
+    /// The user's entries whose period overlaps the selected year range.
+    private var myEntriesInRange: [HistoryEntryModel] {
+        let range = yearRange
+        return entries.filter { entry in
+            guard !entry.dateUnknown, !isLegacyWorldEventEntry(entry) else { return false }
+            let start = year(of: entry.startDate)
+            return start <= range.upperBound && endYear(of: entry) >= range.lowerBound
+        }
+    }
+
+    /// Entries are listed under their start year; ones that began before the range are
+    /// listed under the first year of the range.
+    private func displayYear(for entry: HistoryEntryModel) -> Int {
+        max(year(of: entry.startDate), yearRange.lowerBound)
+    }
+
+    private func makeYearGroups(from events: [WorldEvent]) -> [YearGroup] {
+        let eventsByYear = Dictionary(grouping: events, by: \.year)
+        let mineByYear: [Int: [HistoryEntryModel]] = showsMyHistory
+            ? Dictionary(grouping: myEntriesInRange, by: { displayYear(for: $0) })
+            : [:]
+        let years = Set(eventsByYear.keys).union(mineByYear.keys)
+            .sorted { newestFirst ? $0 > $1 : $0 < $1 }
+        return years.map { year in
+            YearGroup(
+                year: year,
+                events: (eventsByYear[year] ?? []).sorted {
+                    newestFirst ? $0.sortKey > $1.sortKey : $0.sortKey < $1.sortKey
+                },
+                myEntries: (mineByYear[year] ?? []).sorted { $0.startDate < $1.startDate }
+            )
+        }
+    }
+
+    // MARK: Body
+
+    var body: some View {
+        let baseEvents = eventsBeforeGenreFilter
+        let counts = genreCounts(in: baseEvents)
+        let groups = makeYearGroups(from: applyGenreFilter(baseEvents))
+        let eventCount = groups.reduce(0) { $0 + $1.events.count }
+        let myCount = groups.reduce(0) { $0 + $1.myEntries.count }
+
+        VStack(spacing: 0) {
+            filterBar
+            genreTagBar(counts: counts, totalCount: baseEvents.count)
+            summaryBar(eventCount: eventCount, myCount: myCount)
+            Divider()
+
+            if store.events.isEmpty && store.isLoading {
+                ProgressView("世の中の出来事を読み込み中…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if store.events.isEmpty {
+                ContentUnavailableView {
+                    Label("世の中の出来事を取得できませんでした", systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(store.lastErrorMessage ?? "通信状況を確認して再読み込みしてください。")
+                } actions: {
+                    Button("再読み込み") {
+                        Task { await store.refresh() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else if groups.isEmpty {
+                ContentUnavailableView {
+                    Label("該当する出来事がありません", systemImage: "magnifyingglass")
+                } description: {
+                    Text("期間やカテゴリー、キーワードを変更してください。")
+                } actions: {
+                    if hasActiveFilters {
+                        Button("条件をリセット") { resetFilters() }
+                    }
+                }
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        ForEach(groups) { group in
+                            Section {
+                                yearBody(group)
+                                    .padding(.horizontal, 16)
+                                    .padding(.top, 10)
+                                    .padding(.bottom, 20)
+                            } header: {
+                                yearHeader(group)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("世の中の出来事")
+        .task {
+            await store.refreshIfNeeded()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard newPhase == .active else { return }
+            Task { await store.refreshIfNeeded() }
+        }
+        .sheet(item: $previewEntry) { entry in
+            HistoryPreviewView(entry: entry)
+        }
+    }
+
+    // MARK: Filter bar
+
+    private var filterBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField("フリーワード（タイトル・概要・タグ）", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .disableAutocorrection(true)
+#if os(iOS)
+                        .textInputAutocapitalization(.never)
+#endif
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("キーワードを消去")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.primary.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                Button {
+                    Task { await store.refresh() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .disabled(store.isLoading)
+                .help("最新の出来事を取得")
+                .accessibilityLabel("最新の出来事を取得")
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    yearRangeControl
+                    Picker("国内・海外", selection: $scopeFilter) {
+                        Text("国内・海外").tag(WorldEventScope?.none)
+                        ForEach(WorldEventScope.allCases) { scope in
+                            Text(scope.displayName).tag(WorldEventScope?.some(scope))
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+
+                    Toggle(isOn: $showsMyHistory) {
+                        Label("じぶん年表", systemImage: "person.crop.circle")
+                    }
+                    .toggleStyle(.button)
+                    .help("同じ期間のじぶん年表を表示")
+
+                    Button {
+                        newestFirst.toggle()
+                    } label: {
+                        Label(newestFirst ? "新しい順" : "古い順", systemImage: "arrow.up.arrow.down")
+                    }
+                    .buttonStyle(.bordered)
+
+                    if hasActiveFilters {
+                        Button("リセット") { resetFilters() }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+    }
+
+    private var yearRangeControl: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "calendar")
+                .foregroundStyle(.secondary)
+            yearPicker("開始年", selection: fromYearBinding)
+            Text("〜")
+                .foregroundStyle(.secondary)
+            yearPicker("終了年", selection: toYearBinding)
+        }
+    }
+
+    private func yearPicker(_ title: String, selection: Binding<Int>) -> some View {
+        Picker(title, selection: selection) {
+            ForEach(Array(selectableYears.reversed()), id: \.self) { year in
+                Text(verbatim: "\(year)年").tag(year)
+            }
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .fixedSize()
+        .accessibilityLabel(title)
+    }
+
+    // MARK: Genre tags
+
+    /// All genres as tags. Tap toggles a genre on/off; "すべて" clears the selection
+    /// (no selection = every genre). Counts reflect the current year / scope / keyword filter.
+    private var genreSelectionSummary: String {
+        let names = store.genres.filter { selectedGenreKeys.contains($0.key) }.map(\.name)
+        guard !names.isEmpty else { return "すべて" }
+        if names.count <= 2 { return names.joined(separator: "・") }
+        return "\(names.prefix(2).joined(separator: "・")) 他\(names.count - 2)"
+    }
+
+    /// Collapsed by default; opens to show every genre as a tag.
+    private func genreTagBar(counts: [String: Int], totalCount: Int) -> some View {
+        CollapsibleFilterSection(
+            title: "カテゴリー",
+            systemImage: "tag",
+            summary: genreSelectionSummary,
+            isExpanded: $isGenreFilterExpanded
+        ) {
+            SearchTagFlowLayout(spacing: 6, lineSpacing: 6) {
+                FilterTagButton(
+                    title: "すべて",
+                    count: totalCount,
+                    color: .accentColor,
+                    isOn: selectedGenreKeys.isEmpty
+                ) {
+                    selectedGenreKeys = []
+                }
+                ForEach(store.genres) { genre in
+                    FilterTagButton(
+                        title: genre.name,
+                        count: counts[genre.key] ?? 0,
+                        color: genre.color,
+                        isOn: selectedGenreKeys.contains(genre.key)
+                    ) {
+                        if selectedGenreKeys.contains(genre.key) {
+                            selectedGenreKeys.remove(genre.key)
+                        } else {
+                            selectedGenreKeys.insert(genre.key)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
+
+    private func summaryBar(eventCount: Int, myCount: Int) -> some View {
+        HStack(spacing: 12) {
+            Text(verbatim: "\(yearRange.lowerBound)年〜\(yearRange.upperBound)年")
+                .font(.subheadline.weight(.semibold))
+            Label("出来事 \(eventCount)件", systemImage: "globe.asia.australia")
+            if showsMyHistory {
+                Label("じぶん年表 \(myCount)件", systemImage: "person.crop.circle")
+            }
+            Spacer(minLength: 0)
+            if store.isLoading {
+                ProgressView()
+                    .controlSize(.small)
+            }
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
+
+    // MARK: Year section
+
+    private static let eraFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .japanese)
+        formatter.locale = Locale(identifier: "ja_JP")
+        formatter.dateFormat = "GGGGy年"
+        return formatter
+    }()
+
+    /// e.g. "昭和60年". Uses mid-year so the era is the one covering most of the year.
+    private func eraText(for year: Int) -> String? {
+        var components = DateComponents()
+        components.year = year
+        components.month = 7
+        components.day = 1
+        guard let date = Calendar(identifier: .gregorian).date(from: components) else { return nil }
+        return Self.eraFormatter.string(from: date)
+    }
+
+    private func ageText(for year: Int) -> String? {
+        guard let birthYear else { return nil }
+        let age = year - birthYear
+        if age < 0 { return nil }
+        return age == 0 ? "誕生" : "\(age)歳"
+    }
+
+    private func yearHeader(_ group: YearGroup) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(verbatim: "\(group.year)")
+                .font(.title2.weight(.bold))
+                .monospacedDigit()
+            if let era = eraText(for: group.year) {
+                Text(era)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            if let age = ageText(for: group.year) {
+                Text(age)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.12))
+                    .clipShape(Capsule())
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 10) {
+                if !group.events.isEmpty {
+                    Label("\(group.events.count)", systemImage: "globe.asia.australia")
+                }
+                if !group.myEntries.isEmpty {
+                    Label("\(group.myEntries.count)", systemImage: "person.crop.circle")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.bar)
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+    }
+
+    @ViewBuilder
+    private func yearBody(_ group: YearGroup) -> some View {
+        if isCompactLayout {
+            VStack(alignment: .leading, spacing: 10) {
+                if !group.myEntries.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(group.myEntries) { entry in
+                                myEntryChip(entry, groupYear: group.year)
+                                    .frame(width: 220)
+                            }
+                        }
+                    }
+                }
+                if !group.events.isEmpty {
+                    eventList(group.events)
+                }
+            }
+        } else {
+            // Wide layout: world events on the left, the user's own history on the right.
+            HStack(alignment: .top, spacing: 16) {
+                Group {
+                    if group.events.isEmpty {
+                        Text("この年の出来事はありません")
+                            .font(.subheadline)
+                            .foregroundStyle(.tertiary)
+                            .padding(.vertical, 8)
+                    } else {
+                        eventList(group.events)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if showsMyHistory {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("じぶん年表")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        if group.myEntries.isEmpty {
+                            Text("—")
+                                .font(.subheadline)
+                                .foregroundStyle(.tertiary)
+                        } else {
+                            ForEach(group.myEntries) { entry in
+                                myEntryChip(entry, groupYear: group.year)
+                            }
+                        }
+                    }
+                    .frame(width: 280, alignment: .leading)
+                }
+            }
+        }
+    }
+
+    // MARK: World event rows
+
+    private func eventList(_ events: [WorldEvent]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(events.enumerated()), id: \.element.id) { index, event in
+                if index > 0 {
+                    Divider()
+                        .padding(.leading, 74)
+                }
+                eventRow(event)
+            }
+        }
+        .background(Color.primary.opacity(0.035))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+
+    /// "10/10" / "10月" / "—" (date column inside a year section).
+    private func shortDateText(_ event: WorldEvent) -> String {
+        guard let month = event.month else { return "—" }
+        if let day = event.day { return "\(month)/\(day)" }
+        return "\(month)月"
+    }
+
+    private func eventRow(_ event: WorldEvent) -> some View {
+        let genres = event.genres.map { store.genre(for: $0) }
+        let accentColor = genres.first?.color ?? .purple
+        let isExpanded = expandedEventIDs.contains(event.id)
+        let hasDetails = !event.summary.isEmpty || !event.tags.all.isEmpty || !event.sourceUrls.isEmpty
+            || event.imageURL != nil
+
+        return HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(accentColor)
+                .frame(width: 4)
+                .frame(maxHeight: .infinity)
+
+            Text(shortDateText(event))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .frame(width: 48, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(event.title)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 8) {
+                    ForEach(genres) { genre in
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(genre.color)
+                                .frame(width: 7, height: 7)
+                            Text(genre.name)
+                                .lineLimit(1)
+                        }
+                    }
+                    Text(event.scope.displayName)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .overlay(Capsule().stroke(Color.secondary.opacity(0.4), lineWidth: 1))
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+                if isExpanded {
+                    eventDetails(event)
+                        .padding(.top, 4)
+                } else if !event.summary.isEmpty {
+                    Text(event.summary)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !isExpanded, let imageURL = event.imageURL {
+                WorldEventImageView(url: imageURL)
+                    .frame(width: isCompactLayout ? 64 : 88, height: isCompactLayout ? 48 : 66)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
+            if hasDetails {
+                Image(systemName: "chevron.down")
+                    .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 4)
+            }
+        }
+        .padding(.vertical, 10)
+        .padding(.leading, 8)
+        .padding(.trailing, 12)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard hasDetails else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                if isExpanded {
+                    expandedEventIDs.remove(event.id)
+                } else {
+                    expandedEventIDs.insert(event.id)
+                }
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(hasDetails ? (isExpanded ? "タップで閉じる" : "タップで詳細を表示") : "")
+    }
+
+    private func eventDetails(_ event: WorldEvent) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            WorldEventExpandedImage(event: event)
+            if !event.summary.isEmpty {
+                Text(event.summary)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            let tags = event.tags.all
+            if !tags.isEmpty {
+                Text(tags.map { "#\($0)" }.joined(separator: " "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(event.sourceUrls, id: \.self) { urlString in
+                if let url = URL(string: urlString) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "link")
+                            .foregroundStyle(.secondary)
+                        Link(url.host() ?? urlString, destination: url)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: My history
+
+    private func myEntryDateText(_ entry: HistoryEntryModel, groupYear: Int) -> String {
+        let startYear = year(of: entry.startDate)
+        if startYear < groupYear {
+            // Began before the selected range and continues into it.
+            return "\(startYear)年〜"
+        }
+        let components = Calendar.current.dateComponents([.month, .day], from: entry.startDate)
+        var text = ""
+        if let month = components.month, let day = components.day {
+            text = "\(month)/\(day)"
+        }
+        if entry.isOngoing {
+            text += "〜継続中"
+        } else if year(of: entry.endDate) > startYear {
+            text += "〜\(year(of: entry.endDate))年"
+        }
+        return text
+    }
+
+    private func myEntryChip(_ entry: HistoryEntryModel, groupYear: Int) -> some View {
+        let category = entry.category
+        let color = category?.color ?? .gray
+        let categoryName = category?.name ?? entry.categoryNameSnapshot
+        let dateText = myEntryDateText(entry, groupYear: groupYear)
+
+        return Button {
+            previewEntry = entry
+        } label: {
+            HStack(alignment: .top, spacing: 8) {
+                Circle()
+                    .fill(color)
+                    .frame(width: 8, height: 8)
+                    .padding(.top, 5)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.primaryText(category: category))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Text([categoryName, dateText].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(color.opacity(0.1))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(color.opacity(0.3), lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 

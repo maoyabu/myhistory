@@ -1812,10 +1812,14 @@ struct WorldEvent: Codable, Hashable, Identifiable {
     var title: String
     var summary: String
     var sourceUrls: [String]
+    /// Representative image (https). Only the URL is delivered; the image is loaded from there.
+    var imageUrl: String?
+    /// Page the image was taken from (shown as the credit link).
+    var imageSourceUrl: String?
     var tags: WorldEventTags
 
     private enum CodingKeys: String, CodingKey {
-        case id, year, month, day, scope, genres, title, summary, sourceUrls, tags
+        case id, year, month, day, scope, genres, title, summary, sourceUrls, imageUrl, imageSourceUrl, tags
     }
 
     init(from decoder: Decoder) throws {
@@ -1830,6 +1834,8 @@ struct WorldEvent: Codable, Hashable, Identifiable {
         title = try container.decode(String.self, forKey: .title)
         summary = try container.decodeIfPresent(String.self, forKey: .summary) ?? ""
         sourceUrls = try container.decodeIfPresent([String].self, forKey: .sourceUrls) ?? []
+        imageUrl = try container.decodeIfPresent(String.self, forKey: .imageUrl)
+        imageSourceUrl = try container.decodeIfPresent(String.self, forKey: .imageSourceUrl)
         tags = try container.decodeIfPresent(WorldEventTags.self, forKey: .tags) ?? WorldEventTags()
     }
 
@@ -1841,6 +1847,16 @@ struct WorldEvent: Codable, Hashable, Identifiable {
             if let day { text += "\(day)日" }
         }
         return text
+    }
+
+    /// `imageUrl` as a URL, https only (the app does not load plain http).
+    var imageURL: URL? {
+        guard let imageUrl, let url = URL(string: imageUrl), url.scheme?.lowercased() == "https" else { return nil }
+        return url
+    }
+
+    var imageSourceURL: URL? {
+        imageSourceUrl.flatMap { URL(string: $0) }
     }
 
     /// Sort key inside a year: unknown month/day sort first.

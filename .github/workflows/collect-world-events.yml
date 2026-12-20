@@ -63,3 +63,8 @@ jobs:
           IN_SCOPE: ${{ inputs.scope }}
         run: |
           npm run collect -- --year "$IN_YEAR" --to-year "${IN_TO_YEAR:-$IN_YEAR}" --genre "${IN_GENRE:-all}" --scope "${IN_SCOPE:-all}"
+      # Images for events not checked yet (plain HTTP to the source pages, no AI cost).
+      # Runs even when the collection stopped (e.g. budget reached).
+      - name: Fill images
+        if: success() || failure()
+        run: npm run fill-images -- --limit 300

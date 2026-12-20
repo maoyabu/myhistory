@@ -34,6 +34,8 @@ export async function buildStockJson(): Promise<{ json: string; count: number }>
       title: row.title,
       summary: row.summary,
       sourceUrls: row.source_urls,
+      ...(row.image_url ? { imageUrl: row.image_url } : {}),
+      ...(row.image_url && row.image_source_url ? { imageSourceUrl: row.image_source_url } : {}),
       tags: {
         people: row.people,
         regions: row.regions,
