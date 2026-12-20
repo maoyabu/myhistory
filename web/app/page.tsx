@@ -121,6 +121,7 @@ export default async function EventListPage({ searchParams }: { searchParams: Se
             <tr>
               <th style={{ width: 28 }}></th>
               <th style={{ width: 110 }}>年月日</th>
+              <th style={{ width: 112 }}>写真</th>
               <th>出来事</th>
               <th style={{ width: 200 }}>タグ</th>
               <th style={{ width: 90 }}>状態</th>
@@ -138,6 +139,9 @@ export default async function EventListPage({ searchParams }: { searchParams: Se
                   <div>
                     <span className="badge outline">{scopeName(event.scope)}</span>
                   </div>
+                </td>
+                <td>
+                  <EventThumbnail event={event} />
                 </td>
                 <td className="summary">
                   <div>
@@ -180,7 +184,7 @@ export default async function EventListPage({ searchParams }: { searchParams: Se
             ))}
             {events.length === 0 && (
               <tr>
-                <td colSpan={5} className="muted">該当する出来事はありません。</td>
+                <td colSpan={6} className="muted">該当する出来事はありません。</td>
               </tr>
             )}
           </tbody>
@@ -193,6 +197,23 @@ export default async function EventListPage({ searchParams }: { searchParams: Se
         {page < totalPages && <Link href={pageLink(page + 1)}>次へ →</Link>}
       </div>
     </>
+  );
+}
+
+/** Image preview (URL only; loaded straight from the source site). Click opens the full image. */
+function EventThumbnail({ event }: { event: WorldEventRow }) {
+  if (!event.image_url) {
+    return (
+      <div className="thumb thumb-empty muted">
+        {event.image_checked_at ? "画像なし" : "未取得"}
+      </div>
+    );
+  }
+  return (
+    <a href={event.image_url} target="_blank" rel="noreferrer" title={event.image_source_url ?? event.image_url}>
+      {/* eslint-disable-next-line @next/next/no-img-element -- external URL preview */}
+      <img className="thumb" src={event.image_url} alt="" loading="lazy" referrerPolicy="no-referrer" />
+    </a>
   );
 }
 
