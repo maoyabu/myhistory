@@ -1,4 +1,5 @@
 import { deleteEvent, refetchEventImage, saveEvent } from "../actions";
+import { DeleteEventButton } from "./DeleteEventButton";
 import type { WorldEventRow } from "@/lib/db";
 import { GENRES, SCOPES, STATUSES } from "@/lib/genres";
 
@@ -172,13 +173,15 @@ export function EventForm({
       </form>
 
       {event && (
-        <form action={deleteEvent}>
+        <form action={deleteEvent} style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
           <input type="hidden" name="id" value={event.id} />
           <input type="hidden" name="returnTo" value={returnTo} />
-          <button type="submit" className="danger">この出来事を削除</button>
-          <span className="muted" style={{ marginLeft: 12 }}>
+          <span className="muted">
             {event.origin === "ai" ? "AI収集" : event.origin === "manual" ? "手動追加" : "旧データ"} ・ 作成{" "}
             {new Date(event.created_at).toLocaleString("ja-JP")} ・ 更新 {new Date(event.updated_at).toLocaleString("ja-JP")}
+          </span>
+          <span style={{ marginLeft: "auto" }}>
+            <DeleteEventButton title={event.title} published={event.status === "published"} />
           </span>
         </form>
       )}
