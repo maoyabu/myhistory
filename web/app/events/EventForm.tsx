@@ -1,5 +1,6 @@
 import { deleteEvent, refetchEventImage, saveEvent } from "../actions";
 import { DeleteEventButton } from "./DeleteEventButton";
+import { ImageUrlEditor } from "./ImageUrlEditor";
 import type { WorldEventRow } from "@/lib/db";
 import { GENRES, SCOPES, STATUSES } from "@/lib/genres";
 
@@ -99,44 +100,16 @@ export function EventForm({
         </p>
         {imageMessage && <p className="notice">{imageMessage}</p>}
         {imageError && <p className="notice error">{imageError}</p>}
-        <div className="row" style={{ alignItems: "flex-start" }}>
-          {event?.image_url ? (
-            <a href={event.image_url} target="_blank" rel="noreferrer">
-              {/* eslint-disable-next-line @next/next/no-img-element -- external URL preview */}
-              <img
-                src={event.image_url}
-                alt=""
-                referrerPolicy="no-referrer"
-                style={{ width: 160, height: 120, objectFit: "cover", borderRadius: 8, background: "#eee" }}
-              />
-            </a>
-          ) : (
-            <div
-              className="muted"
-              style={{ width: 160, height: 120, borderRadius: 8, background: "#f2f2f2", display: "grid", placeItems: "center" }}
-            >
-              画像なし
+        <ImageUrlEditor initialUrl={event?.image_url ?? ""} initialSourceUrl={event?.image_source_url ?? ""}>
+          {event && (
+            <div>
+              <button type="submit" formAction={refetchEventImage} formNoValidate>
+                ソースから画像を再取得
+              </button>
+              <span className="muted" style={{ marginLeft: 8 }}>（入力中の変更は保存されません）</span>
             </div>
           )}
-          <div className="grow" style={{ display: "grid", gap: 8 }}>
-            <label className="field grow">
-              <span>画像URL（https）</span>
-              <input type="url" name="image_url" defaultValue={event?.image_url ?? ""} placeholder="https://..." />
-            </label>
-            <label className="field grow">
-              <span>画像の出典ページ（任意）</span>
-              <input type="url" name="image_source_url" defaultValue={event?.image_source_url ?? ""} placeholder="https://..." />
-            </label>
-            {event && (
-              <div>
-                <button type="submit" formAction={refetchEventImage} formNoValidate>
-                  ソースから画像を再取得
-                </button>
-                <span className="muted" style={{ marginLeft: 8 }}>（入力中の変更は保存されません）</span>
-              </div>
-            )}
-          </div>
-        </div>
+        </ImageUrlEditor>
 
         <h2>タグ（カンマ区切り）</h2>
         <div className="row">
